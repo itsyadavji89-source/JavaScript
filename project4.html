@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Gesture Controlled 3D Particles</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #050505;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        #canvas-container {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 1;
+        }
+
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 160px;
+            height: 120px;
+            border-radius: 12px;
+            overflow: hidden;
+            border: 2px solid rgba(255, 255, 255, 0.3);
+            z-index: 10;
+            background: #000;
+            transform: scaleX(-1); /* Mirror the video */
+        }
+
+        #input_video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 10;
+            color: white;
+            pointer-events: none;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 1.5rem;
+            text-shadow: 0 0 10px rgba(0, 255, 255, 0.8);
+            letter-spacing: 1px;
+        }
+
+        #status {
+            font-size: 0.9rem;
+            color: #aaa;
+            margin-top: 5px;
+        }
+
+        #gesture-display {
+            margin-top: 15px;
+            font-size: 1.2rem;
+            font-weight: bold;
+            color: #00ffcc;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 10px 15px;
+            border-radius: 8px;
+            display: inline-block;
+            backdrop-filter: blur(4px);
+            border: 1px solid rgba(255, 255, 255, 0.1);
+        }
+
+        .guide {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            z-index: 10;
+            color: rgba(255, 255, 255, 0.7);
+            font-size: 0.85rem;
+            background: rgba(0, 0, 0, 0.6);
+            padding: 15px;
+            border-radius: 8px;
+            pointer-events: none;
+            line-height: 1.6;
+        }
+
+        .loading-screen {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: #000;
+            z-index: 100;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            color: white;
+            transition: opacity 0.5s;
+        }
+
+        .spinner {
+            width: 50px;
+            height: 50px;
+            border: 5px solid #333;
+            border-top: 5px solid #00ffcc;
+            border-radius: 50%;
+            animation: spin 1s linear infinite;
+            margin-bottom: 20px;
+        }
+
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+    <!-- Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- MediaPipe Hands -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/control_utils/control_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+    <div class="loading-screen" id="loading">
+        <div class="spinner"></div>
+        <p>Initializing AI Vision & 3D Engine...</p>
+        <p style="font-size: 0.8rem; color: #888;">Please allow camera access when prompted.</p>
+    </div>
+
+    <div id="ui-layer">
+        <h1>Ethereal Particles</h1>
+        <div id="status">Waiting for camera...</div>
+        <div id="gesture-display">Current Shape: Sphere</div>
+    </div>
+
+    <div class="guide">
+        <strong>Gesture Controls:</strong><br>
+        ☝️ 1 Finger: Heart<br>
+        ✌️ 2 Fingers: Flower<br>
+        🤟 3 Fingers: Saturn<br>
+        🖖 4 Fingers: Spiral<br>
+        🖐️ 5 Fingers: Sphere<br>
+        ✊ Fist: Black Hole<br>
+        👐 Two Hands: Pinch/Zoom control
+    </div>
+
+    <div id="video-container">
+        <video id="input_video"></video>
+    </div>
+    
+    <div id="canvas-container"></div>
+
+<script>
+    // --- 1. Three.js Setup ---
+    const container = document.getElementById('canvas-container');
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x050505, 0.002);
+
+    const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.z = 30;
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(window.devicePixelRatio);
+    container.appendChild(renderer.domElement);
+
+    // --- 2. Particle System Engine ---
+    const particleCount = 15000;
+    const geometry = new THREE.BufferGeometry();
+    const positions = new Float32Array(particleCount * 3);
+    const colors = new Float32Array(particleCount * 3);
+    const sizes = new Float32Array(particleCount);
+    
+    // Target positions for morphing
+    const targetPositions = new Float32Array(particleCount * 3);
+    
+    // Initialize random positions
+    for (let i = 0; i < particleCount; i++) {
+        positions[i * 3] = (Math.random() - 0.5) * 100;
+        positions[i * 3 + 1] = (Math.random() - 0.5) * 100;
+        positions[i * 3 + 2] = (Math.random() - 0.5) * 100;
+        
+        colors[i * 3] = 0.5;
+        colors[i * 3 + 1] = 0.5;
+        colors[i * 3 + 2] = 1.0;
+
+        sizes[i] = Math.random() * 2;
+    }
+
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geometry.setAttribute('size', new THREE.BufferAttribute(sizes, 1));
+
+    // Create a generated texture for the particles
+    function getTexture() {
+        const canvas = document.createElement('canvas');
+        canvas.width = 32;
+        canvas.height = 32;
+        const context = canvas.getContext('2d');
+        const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
+        gradient.addColorStop(0, 'rgba(255,255,255,1)');
+        gradient.addColorStop(0.2, 'rgba(255,255,255,0.8)');
+        gradient.addColorStop(0.5, 'rgba(255,255,255,0.2)');
+        gradient.addColorStop(1, 'rgba(0,0,0,0)');
+        context.fillStyle = gradient;
+        context.fillRect(0, 0, 32, 32);
+        const texture = new THREE.Texture(canvas);
+        texture.needsUpdate = true;
+        return texture;
+    }
+
+    const material = new THREE.PointsMaterial({
+        size: 0.5,
+        map: getTexture(),
+        vertexColors: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        transparent: true
+    });
+
+    const particles = new THREE.Points(geometry, material);
+    scene.add(particles);
+
+    // --- 3. Shape Generators ---
+    
+    const SHAPES = {
+        SPHERE: 0,
+        HEART: 1,
+        FLOWER: 2,
+        SATURN: 3,
+        SPIRAL: 4,
+        HOLE: 5
+    };
+
+    let currentShape = SHAPES.SPHERE;
+    let transitionSpeed = 0.05;
+    let baseColor = new THREE.Color(0x00ffff);
+
+    function generateTargetShape(shapeType) {
+        let x, y, z, r, t, p;
+        const colorVar = new THREE.Color();
+
+        for (let i = 0; i < particleCount; i++) {
+            const i3 = i * 3;
+
+            switch (shapeType) {
+                case SHAPES.SPHERE:
+                    // Firework/Sphere
+                    r = 15 * Math.cbrt(Math.random());
+                    t = Math.random() * Math.PI * 2;
+                    p = Math.acos(2 * Math.random() - 1);
+                    x = r * Math.sin(p) * Math.cos(t);
+                    y = r * Math.sin(p) * Math.sin(t);
+                    z = r * Math.cos(p);
+                    colorVar.setHSL(0.5 + Math.random() * 0.2, 0.8, 0.6);
+                    break;
+
+                case SHAPES.HEART:
+                    // 3D Heart
+                    t = Math.random() * Math.PI * 2;
+                    p = Math.random() * Math.PI; // slice
+                    // Random distribution inside volume
+                    let scale = 0.8;
+                    // Heart formula (approximate 3D volume)
+                    x = 16 * Math.pow(Math.sin(t), 3);
+                    y = 13 * Math.cos(t) - 5 * Math.cos(2*t) - 2 * Math.cos(3*t) - Math.cos(4*t);
+                    z = (Math.random() - 0.5) * 5; // Thickness
+                    
+                    // Add some spread
+                    x *= scale; y *= scale; z *= scale;
+                    
+                    // Color gradient red/pink
+                    colorVar.setHSL(0.95 + Math.random() * 0.1, 0.9, 0.6);
+                    break;
+
+                case SHAPES.FLOWER:
+                    // Polar Rose / Flower
+                    // r = cos(k * theta)
+                    const k = 4; // petals
+                    t = Math.random() * Math.PI * 2;
+                    const r_flower = 15 * Math.cos(k * t) * Math.random(); // volume
+                    x = r_flower * Math.cos(t);
+                    y = r_flower * Math.sin(t);
+                    z = (Math.random() - 0.5) * (10 * (1 - Math.abs(r_flower)/15)); // Bulge in center
+                    colorVar.setHSL(Math.random() * 0.2 + 0.1, 0.8, 0.6); // Yellow/Green/Orange
+                    break;
+                
+                case SHAPES.SATURN:
+                    // Planet + Ring
+                    if (i < particleCount * 0.7) {
+                        // Planet
+                        r = 8;
+                        t = Math.random() * Math.PI * 2;
+                        p = Math.acos(2 * Math.random() - 1);
+                        x = r * Math.sin(p) * Math.cos(t);
+                        y = r * Math.sin(p) * Math.sin(t);
+                        z = r * Math.cos(p);
+                        colorVar.setHSL(0.1, 0.8, 0.5); // Orange/Brown
+                    } else {
+                        // Ring
+                        r = 12 + Math.random() * 10;
+                        t = Math.random() * Math.PI * 2;
+                        x = r * Math.cos(t);
+                        z = r * Math.sin(t);
+                        y = (Math.random() - 0.5) * 0.5; // Thin
+                         colorVar.setHSL(0.6, 0.4, 0.8); // Blue/White rings
+                    }
+                    
+                    // Rotate Saturn slightly for better view
+                    const tx = x, ty = y, tz = z;
+                    x = tx * Math.cos(0.5) - ty * Math.sin(0.5);
+                    y = tx * Math.sin(0.5) + ty * Math.cos(0.5);
+                    break;
+
+                case SHAPES.SPIRAL:
+                     // Galaxy Spiral
+                    const arms = 3;
+                    const spin = i / particleCount * arms * Math.PI * 2;
+                    const dist = (i / particleCount) * 20;
+                    x = Math.cos(spin + dist) * dist;
+                    z = Math.sin(spin + dist) * dist;
+                    y = (Math.random() - 0.5) * (50 / (dist + 1)); // Bulge center
+                    colorVar.setHSL(0.6 + (dist/20) * 0.3, 0.8, 0.6); // Blue to Purple
+                    break;
+
+                case SHAPES.HOLE:
+                    // Collapse to center
+                     x = (Math.random() - 0.5) * 2;
+                     y = (Math.random() - 0.5) * 2;
+                     z = (Math.random() - 0.5) * 2;
+                     colorVar.setHSL(0, 0, 0.1); // Dark
+                    break;
+            }
+
+            targetPositions[i3] = x;
+            targetPositions[i3 + 1] = y;
+            targetPositions[i3 + 2] = z;
+            
+            // We store target color in a temporary property on the geometry if we wanted simple transition,
+            // but for now, let's just lerp the positions and update colors instantly or slowly.
+            // Let's simple update colors instantly for this demo to emphasize shape.
+             colors[i3] = colorVar.r;
+             colors[i3+1] = colorVar.g;
+             colors[i3+2] = colorVar.b;
+        }
+        
+        // Notify geometry needed update for colors immediately
+        geometry.attributes.color.needsUpdate = true;
+    }
+
+    // Initialize with Sphere
+    generateTargetShape(SHAPES.SPHERE);
+
+
+    // --- 4. MediaPipe Logic ---
+    const videoElement = document.getElementById('input_video');
+    const statusElement = document.getElementById('status');
+    const gestureDisplay = document.getElementById('gesture-display');
+    const loadingScreen = document.getElementById('loading');
+
+    // Interaction State
+    let targetRotationX = 0;
+    let targetRotationY = 0;
+    let targetScale = 1;
+    let isHandDetected = false;
+
+    function countFingers(landmarks) {
+        // Tips: Thumb=4, Index=8, Middle=12, Ring=16, Pinky=20
+        // PIP joints (knuckles): 3, 6, 10, 14, 18
+        
+        let count = 0;
+        
+        // Thumb (checking x difference depending on hand side is complex, simplified to y for simplicity in "up" pose)
+        // Better thumb check: compare tip x to ip x relative to wrist.
+        // Simple check: Tip Y < IP Y usually means finger up, but thumb is sideways.
+        // Let's use strict vector geometry if needed, but for web demo, Y position comparison is robust enough for "Up" gestures.
+        
+        // Note: Coordinates are normalized 0-1. Y increases downwards.
+        
+        // Thumb: Check if tip is extended away from palm (wrist) compared to knuckle
+        // Simple heuristic: distance from wrist
+        // We'll stick to a simpler "Y" check for non-thumbs and X check for thumb
+        
+        // Index
+        if (landmarks[8].y < landmarks[6].y) count++;
+        // Middle
+        if (landmarks[12].y < landmarks[10].y) count++;
+        // Ring
+        if (landmarks[16].y < landmarks[14].y) count++;
+        // Pinky
+        if (landmarks[20].y < landmarks[18].y) count++;
+        
+        // Thumb (special case, check X distance from index finger base or similar)
+        // Simplified: if thumb tip is higher than index base (mcp), count it
+        if (landmarks[4].y < landmarks[5].y) count++;
+
+        return count;
+    }
+
+    function onResults(results) {
+        // Remove loading screen on first successful frame
+        if (loadingScreen.style.display !== 'none') {
+            loadingScreen.style.opacity = 0;
+            setTimeout(() => loadingScreen.style.display = 'none', 500);
+            statusElement.innerText = "Tracking Active";
+            statusElement.style.color = "#0f0";
+        }
+
+        if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+            isHandDetected = true;
+            const hand1 = results.multiHandLandmarks[0];
+            const hand2 = results.multiHandLandmarks.length > 1 ? results.multiHandLandmarks[1] : null;
+
+            // 1. GESTURE RECOGNITION (Shape Switching)
+            // Use the first hand for shape control
+            const fingerCount = countFingers(hand1);
+            let newShape = -1;
+            let shapeName = "";
+
+            if (fingerCount === 0) { newShape = SHAPES.HOLE; shapeName = "Black Hole"; }
+            else if (fingerCount === 1) { newShape = SHAPES.HEART; shapeName = "Heart"; }
+            else if (fingerCount === 2) { newShape = SHAPES.FLOWER; shapeName = "Flower"; }
+            else if (fingerCount === 3) { newShape = SHAPES.SATURN; shapeName = "Saturn"; }
+            else if (fingerCount === 4) { newShape = SHAPES.SPIRAL; shapeName = "Galaxy"; }
+            else if (fingerCount === 5) { newShape = SHAPES.SPHERE; shapeName = "Sphere"; }
+
+            if (newShape !== -1 && newShape !== currentShape) {
+                currentShape = newShape;
+                gestureDisplay.innerText = "Shape: " + shapeName;
+                generateTargetShape(currentShape);
+            }
+
+            // 2. ROTATION (Position of Hand 1)
+            // Map hand x/y (0-1) to rotation angles
+            // Center is 0.5. 
+            // Invert X because camera is mirrored
+            const hx = 1 - hand1[9].x; 
+            const hy = hand1[9].y;
+            
+            targetRotationY = (hx - 0.5) * 4; // Rotate Y axis based on X movement
+            targetRotationX = (hy - 0.5) * 4; // Rotate X axis based on Y movement
+
+            // 3. SCALING (Distance between two hands)
+            if (hand2) {
+                const dx = hand1[9].x - hand2[9].x;
+                const dy = hand1[9].y - hand2[9].y;
+                const dist = Math.sqrt(dx*dx + dy*dy);
+                
+                // Normal distance is around 0.2 to 0.8
+                // Map to scale 0.5 to 2.5
+                targetScale = 0.5 + (dist * 4); 
+                statusElement.innerText = "Dual Hand Mode: Scaling";
+            } else {
+                // Return to normal scale if one hand
+                targetScale = THREE.MathUtils.lerp(targetScale, 1.2, 0.05);
+                statusElement.innerText = "Tracking: 1 Hand";
+            }
+
+        } else {
+            isHandDetected = false;
+            statusElement.innerText = "No Hands Detected";
+            // Auto rotate if no hands
+            targetRotationY += 0.005;
+            targetScale = THREE.MathUtils.lerp(targetScale, 1, 0.05);
+        }
+    }
+
+    const hands = new Hands({locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+    }});
+
+    hands.setOptions({
+        maxNumHands: 2,
+        modelComplexity: 1,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+
+    hands.onResults(onResults);
+
+    // Initialize Camera
+    // We use a simplified requestAnimationFrame loop to send data to avoid CameraUtils overhead if possible, 
+    // but CameraUtils is safer for cross-browser webcam handling.
+    const cameraUtils = new Camera(videoElement, {
+        onFrame: async () => {
+            await hands.send({image: videoElement});
+        },
+        width: 320,
+        height: 240
+    });
+    cameraUtils.start();
+
+
+    // --- 5. Render Loop ---
+
+    function animate() {
+        requestAnimationFrame(animate);
+
+        const positionsAttribute = geometry.attributes.position;
+        const currentPos = positionsAttribute.array;
+
+        // Smoothly interpolate rotation and scale
+        particles.rotation.x += (targetRotationX - particles.rotation.x) * 0.1;
+        particles.rotation.y += (targetRotationY - particles.rotation.y) * 0.1;
+        
+        const currentScale = particles.scale.x;
+        const newScale = currentScale + (targetScale - currentScale) * 0.1;
+        particles.scale.set(newScale, newScale, newScale);
+        
+        // Morph particles
+        for (let i = 0; i < particleCount; i++) {
+            const i3 = i * 3;
+            
+            // Lerp Position
+            currentPos[i3] += (targetPositions[i3] - currentPos[i3]) * transitionSpeed;
+            currentPos[i3+1] += (targetPositions[i3+1] - currentPos[i3+1]) * transitionSpeed;
+            currentPos[i3+2] += (targetPositions[i3+2] - currentPos[i3+2]) * transitionSpeed;
+            
+            // Add slight noise/jitter for "Alive" feel
+            if (!isHandDetected) {
+                currentPos[i3] += (Math.random() - 0.5) * 0.05;
+                currentPos[i3+1] += (Math.random() - 0.5) * 0.05;
+                currentPos[i3+2] += (Math.random() - 0.5) * 0.05;
+            }
+        }
+
+        positionsAttribute.needsUpdate = true;
+        
+        // Rotate the whole scene slowly if idle
+        if(!isHandDetected) {
+            particles.rotation.y += 0.002;
+        }
+
+        renderer.render(scene, camera);
+    }
+
+    animate();
+
+    // Resize Handler
+    window.addEventListener('resize', () => {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+</script>
+</body>
+</html>
